@@ -1,5 +1,7 @@
 # dsh-plugin-balance
 
+作者：谢玉林（GitHub: <https://github.com/yulinxie>）
+
 在 DSH（DeepSeek Harness）窗口底部显示一条细长状态栏：
 **余额 · 今日消费 · 本月消费 · 今日 Token · 本月 Token · 本月均价（每百万 Token）**，数据来自宿主已登录的 DeepSeek 账户，插件不接触任何 API Key。赠金、当前模型、累计消费、各类型 Token 明细与更新时间放在悬停提示（tooltip）里。
 

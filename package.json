@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "description": "Shows the DeepSeek account balance, spend, token usage and unit price in a slim bar at the bottom of the DSH window.",
+  "author": {
+    "name": "谢玉林",
+    "url": "https://github.com/yulinxie"
+  },
   "icon": "./icon.svg",
   "homepage": "https://github.com/yulinxie/dsh-plugin-balance",
   "repository": {
