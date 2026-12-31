@@ -1,84 +1,57 @@
 # dsh-plugin-balance
 
-在 DSH（DeepSeek Harness）Web 界面顶部中间显示一个「余额 ¥x.xx」小胶囊，数据来自宿主自己的 `deepseekAccount` 服务，插件本身不接触任何 token。
+在 DSH（DeepSeek Harness）窗口底部显示一条细长状态栏：
+**余额 · 今日消费 · 本月消费 · 今日 Token · 本月 Token · 本月均价（每百万 Token）**，数据来自宿主已登录的 DeepSeek 账户，插件不接触任何 API Key。赠金、当前模型、累计消费、各类型 Token 明细与更新时间放在悬停提示（tooltip）里。
 
-- 服务端：`GET /dsh-plugin-balance/state` → `{ ok, balance, currency, raw }`
-- 客户端：把 Pill 注册进 `shell.overlay` 插槽，每 60 秒轮询一次
-- 失败时静默：取不到数据就不渲染，不会在界面上留下报错
+- 服务端：`GET /dsh-plugin-balance/state` → `{ ok, wallets, bonusWallets, usage: { ok, updatedAt, stale?, currency, today, month, totalCost, model, unitPrice, breakdown } }`；沿用宿主的路由鉴权（默认要求已登录的 Peer）。
+- 客户端：注册进 `shell.bottom` 底部插槽（`id: balance-pill`、`priority: -10`），每 60 秒轮询一次；悬停显示明细，窄窗口自动换行。
+- 余额按账户设置页的规则格式化（两位小数、千分位、不足一分显示 `<0.01`）；赠送余额（bonusWallets）大于 0 时在 tooltip 中显示「赠金」。
+- 文字标签随宿主语言切换（en / zh），配色全部使用 `--dsw-alias-*` 主题变量，浅色 / 深色主题自适应；图标为静态配色；数值可选中复制。
 
-## 直接从 GitHub 安装
+## 数据来源
 
-仓库：<https://github.com/yulinxie/dsh-plugin-balance>
+| 数据 | 来源 |
+|---|---|
+| 余额 / 赠金 | 宿主的 `deepseekAccount.getBalance()`（与账户设置页同一来源） |
+| 今日、本月消费 | `platform.deepseek.com/api/v0/usage/cost?month=&year=` |
+| 今日、本月 Token（含输入、缓存命中、缓存未命中、输出） | `platform.deepseek.com/api/v0/usage/amount?month=&year=` |
+| 累计消费 | `platform.deepseek.com/api/v0/users/get_user_summary`（`total_costs`） |
+| 当前模型 | 最近活跃的主会话 `requestContext().model`，退回默认模型选择，再退回本月用量最大的模型 |
+| 本月均价（每百万 Token） | 由本月该模型的 成本 ÷ Token × 1e6 计算出的有效均价（缓存命中 / 未命中 / 输出三类），不是平台挂牌目录价 |
 
-桌面版：侧边栏 → **插件** → 安装，填
-
-```
-git+https://github.com/yulinxie/dsh-plugin-balance.git
-```
-
-`web` / `headless` profile：
-
-```sh
-dsh plugin --profile web add git+https://github.com/yulinxie/dsh-plugin-balance.git
-```
-
-市场索引里则写成固定 commit 的形式（`git+…git#<40 位 sha>`），保证装到的内容不会随分支漂移。装 git 源需要目标机器有 `git` 且能访问 GitHub。
-
-> 注意：这个包名在 npm 上已被别人占用（`dsh-plugin-balance@1.4.4`，另一个额度悬浮窗）。所以只能从本仓库（git）安装，**不要** `pnpm add dsh-plugin-balance`。
-
-## 安装到另一台电脑（离线 tarball）
-
-前提：目标机器已安装 **DSH 桌面版或 Web 版，且登录了 DeepSeek 账号**（`deepseekAccount` 服务由宿主提供）。
-
-### 方式 A：插件页安装（推荐，桌面版同样适用）
-
-1. 把 `dsh-plugin-balance-0.1.0.tgz` 拷到目标机器，例如 `D:\tools\dsh-plugin-balance-0.1.0.tgz`。
-2. 打开 DSH，左侧边栏 → **插件** → 安装 / 添加组合包。
-3. 在输入框里填 **绝对路径**：
-
-   ```
-   D:\tools\dsh-plugin-balance-0.1.0.tgz
-   ```
-
-   也可以写 `file:D:\tools\dsh-plugin-balance-0.1.0.tgz`；不能写相对路径。
-4. 确认安装。装完组合包会自动加入 `dsh.profile.bundles`，页面通常热加载；没看到胶囊就 F5 刷新一次。
-
-### 方式 B：命令行（`web` / `headless` 等非 desktop profile）
-
-`dsh plugin` 只是把参数转发给 pnpm，**不会**替你选中组合包，装完还要把名字加进 profile 的 `dsh.profile.bundles`：
-
-```sh
-dsh plugin --profile web add file:/path/to/dsh-plugin-balance-0.1.0.tgz
-```
-
-> `desktop` profile 由桌面端持有，npm CLI 会拒绝管理它 —— 桌面版请走方式 A。
-
-### 方式 C：没有网络/不想走 pnpm
-
-把 `balance-plugin` 整个目录拷过去，在 profile 的 `package.json` 里声明路径依赖，再安装：
-
-```json
-"dependencies": { "dsh-plugin-balance": "link:D:/tools/balance-plugin" }
-```
-
-这种方式依赖源目录一直在，移动/删除就失效；分发建议用方式 A。
-
-## 验证装好了
-
-- 界面顶部中间出现「余额 ¥…」。
-- 或直接请求：`http://127.0.0.1:54390/dsh-plugin-balance/state`（端口以实际 Web GUI 为准），应返回 `{"ok":true,"balance":...}`。
-- 返回 `404` = 插件没被加载（没选中组合包，或包没装进 profile）。
-- 返回 `{"ok":false,...}` = 插件在跑但宿主账号不可用（没登录 / 服务不可达）。
-
-## 更新 / 卸载
-
-- 更新：改 `package.json` 的 `version` → `pnpm pack` → 卸载旧版 → 用新 `.tgz` 再装一次（同版本号重复安装会被 `already-installed` 拒绝）。
-- 卸载：插件页移除该组合包，或 `dsh plugin --profile <name> remove dsh-plugin-balance`（记得同步从 `dsh.profile.bundles` 删掉）。
+- 用量接口是 DeepSeek 开放平台网页控制台使用的**私有接口**（不是公开 API），认证沿用宿主 `deepseekAccount.getPlatformSession()` 持有的账户令牌，只在 Host 内以 `x-dsh-auth-token` 发往账户所属 origin；令牌不会进入浏览器或路由响应，响应只包含汇总数字。平台调整该接口时只会使「用量」部分不可用，余额不受影响。
+- 今日 / 本月按北京时间（UTC+8）的日桶汇总；平台统计数据可能有延迟，今日数值偏小属正常。
+- 用量结果在 Host 内缓存 5 分钟，缓存键包含凭据指纹（换个账号登录不会读到上一个账号的缓存）；刷新失败时保留上一次成功结果并标记 `stale`，tooltip 会写明「更新于 HH:MM · 显示的是上次结果（刷新失败）」。未登录时隐藏；余额失败时显示「余额 暂不可用」，用量失败时显示「用量 暂不可用」，每分钟自动重试。
+- 路由最多等待用量 4 秒：用量接口若卡住，先返回余额，用量在后台继续并在下一次轮询（已入缓存）出现。
 
 ## 兼容性
 
-- 依赖宿主契约：`webServer.register`、`deepseekAccount.getBalance`、客户端 `shell.overlay` 插槽、`window.__ModuleLoader__`。已在 DSH `0.2.1-rc.5` 上验证。
-- `package.json` 的 `engines.dsh` 声明了可接受的宿主范围；超出范围时安装会被拒绝，可用 `dsh plugin allow-version` 做精确版本豁免。
+- 面向 DSH `0.4.0-rc.1` 及 `0.4.x`（`engines.dsh: ^0.4.0-rc.1`）。
+- 变更记录：
+  - 0.3.0：底栏新增今日消费、本月消费、今日/本月 Token 与本月均价（每百万 Token）；赠金、模型、累计消费与 Token 明细在 tooltip；Host 增加 `usage.mjs` 读取平台用量并做 5 分钟缓存（含凭据指纹）。
+  - 0.2.0：适配 0.4.0 的 `deepseekAccount.getBalance()` 返回结构；移除已不存在的客户端依赖 `@deepseek-ai/dsh-client-runtime`；从 `shell.overlay` 顶部胶囊改为 `shell.bottom` 底部栏；`deepseekAccount` 改为可选服务。
+- 注意：`shell.bottom` 是单占位插槽（最低 `priority` 生效）。本插件占用后，内置 DevTools 的底部面板（`@deepseek-ai/dsh-experimental-inspector`）不会再渲染；需要 DevTools 底部面板时请禁用本插件。若同时启用了其他占用 `shell.bottom` 的插件（如 `@mineuchi/dsh-status-bar`），两者会互相覆盖。
+
+## 安装
+
+插件页 → **添加插件**，填本地目录绝对路径：
+
+```
+C:\Users\SD1\Documents\deepseek-harness\default-workspace\balance-plugin
+```
+
+或命令行（非 desktop profile）：
+
+```sh
+dsh plugin --profile web add file:/path/to/balance-plugin
+```
+
+## 验证
+
+- 界面底部出现「余额 ¥… · 今日消费 ¥… · 本月消费 ¥… · 今日 Token … · 本月 Token … · 本月均价/百万 缓存命中 ¥… · 缓存未命中 ¥… · 输出 ¥…」，悬停可见模型、累计消费、Token 明细与更新时间。
+- 直接请求 `http://127.0.0.1:<端口>/dsh-plugin-balance/state`（需要登录态；未带凭据会得到 401），应返回 `{"ok":true,"wallets":[...],"usage":{"ok":true,...}}`。
+- 返回 404 = 插件没被加载（组合包未启用或包未装进 profile）。
+- `usage.ok=false` = 平台用量接口不可用（令牌过期 / 平台接口调整 / 网络问题）。
 
 ## 打包
 
@@ -87,4 +60,4 @@ cd balance-plugin
 pnpm pack --pack-destination ..
 ```
 
-产物是 `dsh-plugin-balance-<version>.tgz`，只包含 `package.json`、`index.mjs`、`client.js`、`cordis.patch.yml`、`README.md`。
+产物是 `dsh-plugin-balance-<version>.tgz`，包含 `package.json`、`index.mjs`、`usage.mjs`、`client.js`、`cordis.patch.yml`、`README.md`、`locale/*.json`、`icon.svg`。

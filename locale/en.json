@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Account balance & usage",
+    "description": "Shows the signed-in DeepSeek account balance, today's and this month's spend, token usage, current model and effective unit price in a slim bar at the bottom of the window. It occupies the single bottom seat, so the built-in DevTools bottom panel is hidden while enabled."
+  }
+}

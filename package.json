@@ -1,27 +1,34 @@
 {
   "name": "dsh-plugin-balance",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Shows the DeepSeek account balance as a pill in the DSH web UI.",
+  "description": "Shows the DeepSeek account balance, spend, token usage and unit price in a slim bar at the bottom of the DSH window.",
+  "icon": "./icon.svg",
   "homepage": "https://github.com/yulinxie/dsh-plugin-balance",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yulinxie/dsh-plugin-balance.git"
   },
   "engines": {
-    "dsh": ">=0.2.0-rc.1 <0.3.0"
+    "dsh": "^0.4.0-rc.1"
   },
   "main": "./index.mjs",
   "files": [
     "index.mjs",
+    "usage.mjs",
     "client.js",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "locale/*.json",
+    "icon.svg"
   ],
   "exports": {
     ".": "./index.mjs",
-    "./client": "./client.js"
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "dsh": {
     "bundle": {
@@ -30,10 +37,8 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-connection",
-        "@deepseek-ai/dsh-client-runtime",
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-slots"
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-locale"
       ]
     }
   }

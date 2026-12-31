@@ -2,18 +2,57 @@
  * dsh-plugin-balance — server half.
  *
  * Reads the signed-in account's balance through the host's own `deepseekAccount`
- * service (the same one the Account settings page uses) and exposes it as a
- * read-only JSON route for `client.js`. No token, no API key, no Platform call
- * made by this plugin: the host already holds the credential and does the work.
+ * service (the same one the Account settings page uses) and exposes it, together
+ * with the account's spend and token usage, as a read-only JSON route for
+ * `client.js`. No token, no API key, no Platform call made from the browser:
+ * the host already holds the credential and does the work.
  *
  * Route: GET /dsh-plugin-balance/state
- *   { ok: true,  balance: 12.34, currency: "CNY", raw: <service payload> }
- *   { ok: false, error: "..." }
+ *   {
+ *     ok: true, wallets: [{ currency, balance }], bonusWallets: [...],
+ *     usage: {
+ *       ok: true, currency, model,
+ *       today: { cost, tokens, requests }, month: { cost, tokens, requests },
+ *       totalCost, unitPrice: { cacheHit, cacheMiss, output },
+ *       breakdown: { today, month },
+ *     },
+ *   }
+ *   { ok: false, error: "...", usage: { ok: false, error: "..." } }
+ *
+ * `wallets` are the recharge ("余额") wallets and `bonusWallets` the granted
+ * ("赠金") wallets, exactly as the host's AccountDetails['balance'] projects
+ * them. Balances stay decimal strings so no precision is lost in transit.
  */
 
+import { collectUsage } from './usage.mjs'
+
 export const name = 'dsh-plugin-balance'
+export const inject = ['webServer']
 
 const ROUTE = '/dsh-plugin-balance/state'
+const PLUGIN_VERSION = '0.3.0'
+/** How long one route response waits for the platform usage call before answering with balance only. */
+const USAGE_WAIT_MS = 4000
+
+/**
+ * Wait for `promise` at most `ms`. A slower promise keeps running in the
+ * background (and fills the usage cache), so the next poll shows its data
+ * while the first response is not held up by a stuck platform endpoint.
+ */
+function settleWithin(promise, ms) {
+  return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve({ ok: false, pending: true, error: 'usage is still loading' })
+    }, ms)
+    promise.then(
+      (value) => { if (!settled) { settled = true; clearTimeout(timer); resolve(value) } },
+      (error) => { if (!settled) { settled = true; clearTimeout(timer); resolve({ ok: false, error: errorText(error) }) } },
+    )
+  })
+}
 
 /** Build the current time zone offset in seconds (east of UTC is positive). */
 function timezoneOffsetSeconds() {
@@ -26,53 +65,38 @@ function timezoneOffsetSeconds() {
 
 /**
  * The account metadata every account call carries. The shape is the host's own
- * `accountClientMetadata(locale, version)` result: version, locale, offset.
- * The version string is informational — the host labels the requesting UI with it.
+ * `AccountClientMetadata`: version, locale, timezoneOffsetSeconds.
+ * The locale is the requesting browser's preferred language when it is usable.
  */
-function clientMetadata() {
+function clientMetadata(req) {
+  const accept = req && req.headers && typeof req.headers['accept-language'] === 'string'
+    ? req.headers['accept-language'] : ''
+  const preferred = accept.split(',')[0].trim().split('-')[0].toLowerCase()
+  const locale = /^[a-z]{2,3}$/.test(preferred) ? preferred : 'zh'
   return {
-    version: '0.1.0',
-    locale: 'zh',
+    version: PLUGIN_VERSION,
+    locale,
     timezoneOffsetSeconds: timezoneOffsetSeconds(),
   }
 }
 
-/** Walk a nested payload for the first plausible money value. */
-function pickNumber(value, depth = 0) {
-  if (value === null || value === undefined || depth > 6) return null
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value === 'string') {
-    const text = value.trim()
-    if (!text) return null
-    const n = Number(text)
-    return Number.isFinite(n) ? n : null
+/** Project the host's AccountWallet[] into plain { currency, balance } objects. */
+function readWallets(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const wallet of list) {
+    if (wallet === null || typeof wallet !== 'object') continue
+    const currency = typeof wallet.currency === 'string' && wallet.currency.trim()
+      ? wallet.currency.trim().toUpperCase()
+      : 'CNY'
+    const raw = wallet.balance
+    const balance = typeof raw === 'number'
+      ? String(raw)
+      : typeof raw === 'string' ? raw.trim() : ''
+    if (!balance) continue
+    out.push({ currency, balance })
   }
-  if (typeof value !== 'object') return null
-  for (const key of ['balance', 'amount', 'total', 'remaining', 'available', 'value', 'cash']) {
-    if (key in value) {
-      const n = pickNumber(value[key], depth + 1)
-      if (n !== null) return n
-    }
-  }
-  for (const child of Object.values(value)) {
-    const n = pickNumber(child, depth + 1)
-    if (n !== null) return n
-  }
-  return null
-}
-
-/** Walk a nested payload for a currency code. */
-function pickCurrency(value, depth = 0) {
-  if (value === null || value === undefined || typeof value !== 'object' || depth > 6) return null
-  for (const key of ['currency', 'currencyCode', 'unit']) {
-    const v = value[key]
-    if (typeof v === 'string' && v.trim()) return v.trim().toUpperCase()
-  }
-  for (const child of Object.values(value)) {
-    const c = pickCurrency(child, depth + 1)
-    if (c) return c
-  }
-  return null
+  return out
 }
 
 function sendJson(res, status, payload) {
@@ -85,50 +109,66 @@ function sendJson(res, status, payload) {
   res.end(body)
 }
 
-function mount(host) {
-  const server = host && host.webServer
-  if (!server || typeof server.register !== 'function') return
-  if (typeof host.effect !== 'function') return
-
-  host.effect(() =>
-    server.register({
-      kind: 'exact',
-      path: ROUTE,
-      handler: async (req, res) => {
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
-          sendJson(res, 405, { ok: false, error: 'GET only' })
-          return
-        }
-        try {
-          const account = host.deepseekAccount
-          if (!account || typeof account.getBalance !== 'function') {
-            sendJson(res, 200, { ok: false, error: 'deepseekAccount.getBalance is unavailable' })
-            return
-          }
-          const payload = await account.getBalance(clientMetadata())
-          sendJson(res, 200, {
-            ok: true,
-            balance: pickNumber(payload),
-            currency: pickCurrency(payload) || 'CNY',
-            raw: payload,
-          })
-        } catch (error) {
-          sendJson(res, 200, { ok: false, error: error && error.message ? error.message : String(error) })
-        }
-      },
-    }),
-  )
+function errorText(error) {
+  return error && error.message ? error.message : String(error)
 }
 
 export function apply(ctx) {
-  if (!ctx) return
-  if (typeof ctx.inject === 'function') {
-    try {
-      ctx.inject(['webServer', 'deepseekAccount'], (host) => mount(host))
-      return
-    } catch {
-      /* fall through to a direct check */
-    }
-  }
-  if (ctx.webServer && ctx.deepseekAccount) mount(ctx)
+  if (!ctx || !ctx.webServer || typeof ctx.webServer.register !== 'function') return
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE,
+    handler: async (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { ok: false, error: 'GET only' })
+        return
+      }
+      try {
+        const account = ctx.get('deepseekAccount')
+        if (!account || typeof account.getBalance !== 'function') {
+          sendJson(res, 200, {
+            ok: false,
+            error: 'deepseekAccount.getBalance is unavailable',
+            usage: { ok: false, error: 'deepseekAccount is unavailable' },
+          })
+          return
+        }
+        const [balanceOutcome, usage] = await Promise.all([
+          account.getBalance(clientMetadata(req)).then(
+            (result) => ({ ok: true, result }),
+            (error) => ({ ok: false, error }),
+          ),
+          settleWithin(collectUsage(ctx, account), USAGE_WAIT_MS),
+        ])
+
+        const payload = { ok: false }
+        let signedOut = false
+        if (!balanceOutcome.ok) {
+          payload.error = errorText(balanceOutcome.error)
+        } else {
+          const result = balanceOutcome.result
+          if (result === null || result === undefined) {
+            signedOut = true
+            payload.error = 'not signed in'
+          } else if (result.status === 'failed') {
+            payload.error = 'balance query failed'
+          } else if (result.status !== 'ready') {
+            payload.error = 'unexpected balance result'
+          } else {
+            payload.ok = true
+            payload.wallets = readWallets(result.value)
+            payload.bonusWallets = readWallets(result.bonusWallets)
+          }
+        }
+        if (usage.signedOut === true && !payload.ok) signedOut = true
+        if (signedOut) payload.signedOut = true
+        payload.usage = usage
+        sendJson(res, 200, payload)
+      } catch (error) {
+        const message = errorText(error)
+        sendJson(res, 200, { ok: false, error: message, usage: { ok: false, error: message } })
+      }
+    },
+  }))
 }
